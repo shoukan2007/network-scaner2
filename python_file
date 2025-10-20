@@ -1,0 +1,107 @@
+
+---
+
+# `scanner.py` (to‘liq ishlaydigan, oddiy, xavfsiz)
+```python
+#!/usr/bin/env python3
+"""
+Simple threaded IP/port scanner
+Usage:
+    python3 scanner.py 192.168.1.1-50 20-1024
+Produces: results.csv
+"""
+import socket
+import sys
+import csv
+import threading
+from queue import Queue
+import ipaddress
+import time
+
+THREADS = 200
+TIMEOUT = 0.5
+
+def parse_ip_range(ip_range):
+    if '-' in ip_range:
+        base, end = ip_range.rsplit('.', 1)
+        start = int(base.split('.')[-1]) if '.' in base else 1
+        # handle form 192.168.1.1-50
+        parts = ip_range.split('.')
+        if len(parts) == 4 and '-' in parts[3]:
+            a,b = parts[3].split('-')
+            prefix = '.'.join(parts[:3])
+            return [f"{prefix}.{i}" for i in range(int(a), int(b)+1)]
+    try:
+        # CIDR
+        net = ipaddress.ip_network(ip_range, strict=False)
+        return [str(ip) for ip in net.hosts()]
+    except Exception:
+        return [ip_range]
+
+def parse_port_range(port_range):
+    if '-' in port_range:
+        a,b = port_range.split('-')
+        return list(range(int(a), int(b)+1))
+    else:
+        return [int(port_range)]
+
+def worker(q, results_lock, results):
+    while True:
+        try:
+            ip, port = q.get(timeout=1)
+        except:
+            break
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.settimeout(TIMEOUT)
+        try:
+            start = time.time()
+            res = s.connect_ex((ip, port))
+            elapsed = time.time() - start
+            if res == 0:
+                with results_lock:
+                    results.append((ip, port, 'open', f"{elapsed:.2f}s"))
+        except Exception:
+            pass
+        finally:
+            s.close()
+            q.task_done()
+
+def main():
+    if len(sys.argv) < 3:
+        print("Usage: python3 scanner.py <ip-range|cidr|single-ip> <port-range>")
+        print("Example: python3 scanner.py 192.168.1.1-50 20-1024")
+        sys.exit(1)
+
+    ip_input = sys.argv[1]
+    port_input = sys.argv[2]
+
+    ips = parse_ip_range(ip_input)
+    ports = parse_port_range(port_input)
+
+    q = Queue()
+    results = []
+    results_lock = threading.Lock()
+
+    for ip in ips:
+        for port in ports:
+            q.put((ip, port))
+
+    threads = []
+    for _ in range(min(THREADS, q.qsize())):
+        t = threading.Thread(target=worker, args=(q, results_lock, results), daemon=True)
+        t.start()
+        threads.append(t)
+
+    q.join()
+
+    # Save results
+    results.sort()
+    with open('results.csv', 'w', newline='') as f:
+        writer = csv.writer(f)
+        writer.writerow(['ip', 'port', 'status', 'latency'])
+        for r in results:
+            writer.writerow(r)
+    print(f"Scan finished. {len(results)} open ports found. Results saved to results.csv")
+
+if __name__ == "__main__":
+    main()
